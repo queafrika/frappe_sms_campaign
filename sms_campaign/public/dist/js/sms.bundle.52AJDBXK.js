@@ -1,6 +1,4 @@
-(() => {
-  // frappe-html:/home/erpnext/frappe-bench/apps/sms_campaign/sms_campaign/templates/sms_list.html
-  frappe.templates["sms_list"] = `<style>
+(()=>{frappe.templates.sms_list=`<style>
     table.sms-list {
       font-family: arial, sans-serif;
       border-collapse: collapse;
@@ -41,16 +39,12 @@
         </tr>
         {% endfor %}
     </tbody>
-</table>`;
-
-  // frappe-html:/home/erpnext/frappe-bench/apps/sms_campaign/sms_campaign/templates/sms_param_list.html
-  frappe.templates["sms_param_list"] = `<div class="clearfix"></div>
+</table>`;frappe.templates.sms_param_list=`<div class="clearfix"></div>
 <div style="display: flex; padding: 5px; justify-content: space-around; flex-wrap: wrap; background-color: #eeeeee">
     {% for col in columns %}
     <p><button data-param="{{col}}" style="margin: 6px;" class="btn btn-xs btn-default btn-param">
         {{ col }}</button>
     </p>
     {% endfor %}
-</div>`;
-})();
-//# sourceMappingURL=sms.bundle.DU22FBLC.js.map
+</div>`;})();
+//# sourceMappingURL=sms.bundle.52AJDBXK.js.map

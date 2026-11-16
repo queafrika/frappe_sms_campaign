@@ -19,17 +19,89 @@ def outgoing_email_configured():
         return False
 
 
+def client_contacts(customer):
+    """Everyone on a client with their numbers, email and notification choices."""
+    if not customer:
+        return []
+    has = lambda col: frappe.db.has_column("Contact", col)
+    pick = lambda col, default: f"ifnull(c.{col}, {default})" if has(col) else str(default)
+    return frappe.db.sql(f"""
+        select c.mobile_no, c.phone, c.email_id,
+               {pick('is_signatory', 0)} as is_signatory,
+               {pick('send_sms', 1)} as send_sms, {pick('send_email', 1)} as send_email,
+               ifnull(c.unsubscribed, 0) as unsubscribed
+        from `tabContact` c
+        join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
+        where dl.link_doctype = 'Customer' and dl.link_name = %s
+        order by c.creation""", customer, as_dict=True)
+
+
+def signatories(customer):
+    """A joint or group client's signatory contacts who haven't unsubscribed."""
+    signers = [c for c in client_contacts(customer) if c.is_signatory or not frappe.db.has_column("Contact", "is_signatory")]
+    return [c for c in signers if not c.unsubscribed]
+
+
+def opted_out(customer, channel):
+    """Numbers or emails on this client whose owner asked not to get this channel."""
+    out = set()
+    for c in client_contacts(customer):
+        if c.unsubscribed or not (c.send_sms if channel == "sms" else c.send_email):
+            if channel == "sms":
+                out.update(p for p in (format_phone_number(c.mobile_no), format_phone_number(c.phone)) if p)
+            elif c.email_id:
+                out.add(c.email_id.strip().lower())
+    return out
+
+
+def all_signatories(query):
+    return bool(query.get("send_to_all_signatories") and query.get("customer_field"))
+
+
+def sms_numbers(query, row):
+    """The row's number, plus every signatory's when the query sends to all signatories; each number once, opt-outs skipped."""
+    numbers = [row.get(query.recepient_field)]
+    customer = row.get(query.customer_field) if query.get("customer_field") else None
+    if all_signatories(query):
+        numbers += [s.mobile_no or s.phone for s in signatories(customer) if s.send_sms]
+    blocked = opted_out(customer, "sms") if customer else set()
+    out = []
+    for number in numbers:
+        phone = format_phone_number(number)
+        if phone and phone not in out and phone not in blocked:
+            out.append(phone)
+    return out
+
+
+def email_recipients(query, row, cc=None):
+    """(to, cc): the row's email in To; with all signatories, the other signatories go in CC; opt-outs skipped."""
+    to = row.get(query.recepient_field)
+    cc = [e.strip() for e in (cc or []) if e and e.strip()]
+    customer = row.get(query.customer_field) if query.get("customer_field") else None
+    blocked = opted_out(customer, "email") if customer else set()
+    if to and to.strip().lower() in blocked:
+        to = None
+    if all_signatories(query):
+        emails = [s.email_id.strip() for s in signatories(customer) if s.email_id and s.send_email]
+        emails = [e for e in emails if e.lower() not in blocked]
+        if not to and emails:
+            to = emails.pop(0)
+        taken = {(to or "").lower(), *(e.lower() for e in cc)}
+        for email in emails:
+            if email.lower() not in taken:
+                cc.append(email)
+                taken.add(email.lower())
+    return to, cc
+
+
 def send_sms_queued(query, parameters, template):
 
     data = frappe.db.sql(query.query, parameters, as_dict=True)
     for row in data:
-        phone = row[query.recepient_field]
         msg=frappe.render_template(template, get_context(row))
-        phone = format_phone_number(phone)
-        
-        if phone:
-            receiver_list = [phone]
-            send_sms(receiver_list = receiver_list, msg = msg)
+        # one SMS per number: the row's, plus each signatory's when the query asks for it
+        for phone in sms_numbers(query, row):
+            send_sms(receiver_list = [phone], msg = msg)
             frappe.db.commit()
 
 def send_email_queued(query, parameters, template, subject, attachments):
@@ -41,7 +113,7 @@ def send_email_queued(query, parameters, template, subject, attachments):
 
     data = frappe.db.sql(query.query, parameters, as_dict=True)
     for row in data:
-        email = row[query.recepient_field]
+        email, cc = email_recipients(query, row)
         msg=frappe.render_template(template, get_context(row))
         subj = frappe.render_template(subject, get_context(row))
 
@@ -70,6 +142,7 @@ def send_email_queued(query, parameters, template, subject, attachments):
             receiver_list = [email]
             frappe.sendmail(
                 recipients=receiver_list,
+                cc=cc,
                 message=msg,
                 subject=subj,
                 attachments=attachs,

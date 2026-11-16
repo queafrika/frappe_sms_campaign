@@ -275,9 +275,11 @@ def send_email(query, parameters, template, subject, attachments):
 
 	data = frappe.db.sql(query.query, parameters, as_dict=True)
 	for row in data:
-		email = row[query.recepient_field]
+		from sms_campaign.sms_campaign.queue import email_recipients
 		bcc = row[query.bcc_emails].split(",") if query.bcc_emails else []
 		cc = row[query.cc_emails].split(",") if query.cc_emails else []
+		# with all signatories, the other signatories join the CC
+		email, cc = email_recipients(query, row, cc)
 		msg=frappe.render_template(template, get_context(row))
 		subj = frappe.render_template(subject, get_context(row))
 

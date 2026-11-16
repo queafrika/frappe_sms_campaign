@@ -15,6 +15,8 @@
   "trigger_type",
   "doc_name_field",
   "recepient_field",
+  "send_to_all_signatories",
+  "customer_field",
   "cc_emails",
   "bcc_emails",
   "section_break_0bfrh",
@@ -88,12 +90,27 @@
    "fieldname": "bcc_emails",
    "fieldtype": "Data",
    "label": "BCC Emails"
+  },
+  {
+   "default": "0",
+   "description": "For joint buyers and groups: each signatory gets the SMS on their own number, and emails go to the main recipient with the other signatories in CC.",
+   "fieldname": "send_to_all_signatories",
+   "fieldtype": "Check",
+   "label": "Send to all signatories"
+  },
+  {
+   "depends_on": "eval:doc.send_to_all_signatories",
+   "description": "The column in the query that holds the client (Customer) name, e.g. customer",
+   "fieldname": "customer_field",
+   "fieldtype": "Data",
+   "label": "Customer Column",
+   "mandatory_depends_on": "eval:doc.send_to_all_signatories"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-26 18:30:00.000000",
+ "modified": "2026-11-15 13:07:21.929938",
  "modified_by": "Administrator",
  "module": "Sms Campaign",
  "name": "SMS Campaign Query",
