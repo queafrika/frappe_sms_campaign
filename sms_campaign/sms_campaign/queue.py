@@ -91,7 +91,18 @@ def email_recipients(query, row, cc=None):
             if email.lower() not in taken:
                 cc.append(email)
                 taken.add(email.lower())
-    return to, cc
+    return to, _without_repeats(to, cc)
+
+
+def _without_repeats(to, cc):
+    """CC without the To address and without the same address twice."""
+    seen, out = {(to or "").strip().lower()}, []
+    for email in cc:
+        key = email.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(email.strip())
+    return out
 
 
 def send_sms_queued(query, parameters, template):
@@ -143,6 +154,8 @@ def send_email_queued(query, parameters, template, subject, attachments):
             frappe.sendmail(
                 recipients=receiver_list,
                 cc=cc,
+                # every copy shows the real To and CC, so joint buyers see each other and Reply All reaches all
+                expose_recipients="header",
                 message=msg,
                 subject=subj,
                 attachments=attachs,

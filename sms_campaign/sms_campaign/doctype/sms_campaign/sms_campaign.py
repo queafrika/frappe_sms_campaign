@@ -1,6 +1,8 @@
 # Copyright (c) 2023, Finesoft Afrika and contributors
 # For license information, please see license.txt
 
+import re
+
 import frappe
 from frappe.model.document import Document
 from frappe.utils.safe_exec import get_safe_globals
@@ -90,6 +92,8 @@ class SMSCampaign(Document):
 	
 	def send_triggered_sms(self, doc_name):
 		frappe.db.commit()
+		# the WhatsApp channel links each message to the record that triggered it
+		self.flags.reference_name = doc_name
 		parameters = {}
 		parameters[frappe.db.get_value("SMS Campaign Query", self.query, "doc_name_field")] = doc_name
 		for param in self.params:
@@ -133,13 +137,16 @@ class SMSCampaign(Document):
 				attachments=self.attachments,
 			)
 		elif self.channel == 'Whatsapp':
-			send_whatsapp_message(
-				query=query,
+			# imports would message every row; and sending waits until the record is saved
+			if frappe.flags.in_import:
+				return
+			frappe.enqueue(
+				"sms_campaign.sms_campaign.doctype.sms_campaign.sms_campaign.send_whatsapp_message",
+				enqueue_after_commit=True,
+				campaign=self.name,
 				parameters=parameters,
-				template=self.message,
-				subject=self.email_subject,
-				doctype=doctype,
-				reference_name=doctype_ref,
+				reference_doctype=self.trigger_doctype if self.flags.reference_name else None,
+				reference_name=self.flags.reference_name,
 			)
 
 		elif self.channel == 'Raven':
@@ -309,30 +316,75 @@ def send_email(query, parameters, template, subject, attachments):
 				message=msg,
 				subject=subj,
 				cc=cc,
+				# every copy shows the real To and CC, so joint buyers see each other and Reply All reaches all
+				expose_recipients="header",
 				bcc=bcc,
 				attachments=attachs,
 			)
 			frappe.db.commit()
 
-def send_whatsapp_message(query, parameters, template, doctype = None, reference_name = None):
-	"""Send whatsapp message via frappe_whatsapp"""
-	data = frappe.db.sql(query.query, parameters, as_dict=True)
-	for row in data:
-		recipient = format_phone_number(row[query.recepient_field])
-		msg=frappe.render_template(template, get_context(row))
-		bot = frappe.get_doc("WhatsApp Bot", query.whatsapp_bot)
+def send_whatsapp_message(campaign, parameters, reference_doctype=None, reference_name=None):
+	"""Send the campaign's approved WhatsApp template to each row of its query, once per number.
 
-		doc = frappe.get_doc({
+	The campaign message holds one line per template blank, in order: line 1 fills {{1}}, line 2 {{2}}."""
+	import html
+	import json
+
+	campaign = frappe.get_doc("SMS Campaign", campaign)
+	query = frappe.get_doc("SMS Campaign Query", campaign.query)
+	template = campaign.get("whatsapp_template")
+	if not template or frappe.db.get_value("WhatsApp Templates", template, "status") != "APPROVED":
+		frappe.log_error(title="WhatsApp campaign not sent",
+			message=f"Campaign {campaign.name} has no approved WhatsApp template, so nothing was sent.")
+		return
+	blocked = [frappe.get_attr(fn) for fn in frappe.get_hooks("whatsapp_recipient_blocked")]
+	blanks = len(set(re.findall(r"\{\{\s*(\d+)\s*\}\}", frappe.db.get_value("WhatsApp Templates", template, "template") or "")))
+	lines = (campaign.message or "").rstrip("\n").split("\n") if (campaign.message or "").strip() else []
+	if len(lines) != blanks:
+		frappe.log_error(title="WhatsApp campaign not sent",
+			message=f"Campaign {campaign.name} has {len(lines)} message line(s) but template {template} has {blanks} blank(s). "
+			"Put one line per blank, in order.")
+		return
+	seen = set()
+	for row in frappe.db.sql(query.query, parameters, as_dict=True):
+		phone = format_phone_number(re.sub(r"[^\d+]", "", str(row.get(query.recepient_field) or "")))
+		if not phone or phone in seen or any(fn(phone) for fn in blocked):
+			continue
+		seen.add(phone)
+		# a missing value keeps its own blank, so the rest don't shift; Meta refuses empty ones
+		row = frappe._dict({k: ("" if v is None else v) for k, v in row.items()})
+		values = [html.unescape(frappe.render_template(line, get_context(row)).strip()) or "-" for line in lines]
+		try:
+			frappe.get_doc({
 				"doctype": "WhatsApp Message",
-				"to": recipient,
 				"type": "Outgoing",
-				"message_type": "Manual",
-				"reference_doctype": doctype,
+				"to": phone,
+				"template": template,
+				"use_template": 1,
+				"reference_doctype": reference_doctype,
 				"reference_name": reference_name,
-				"content_type": "text",
-			})
+				"body_param": json.dumps({str(i + 1): v for i, v in enumerate(values)}),
+			}).insert(ignore_permissions=True)
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), f"WhatsApp campaign {campaign.name} failed for {phone}")
+	frappe.db.commit()
 
-		doc.save()
+def _ensure_dm_channel(bot, user_id: str):
+	# raven inserts the dm channel with the session user's rights, which fails for guest webhooks
+	if bot.get_dm_channel_id(user_id):
+		return
+	user_raven_user = frappe.db.get_value("Raven User", {"user": user_id}, "name")
+	dm_users = sorted([bot.raven_user, user_raven_user], reverse=True)
+	channel = frappe.get_doc(
+		{
+			"doctype": "Raven Channel",
+			"channel_name": " _ ".join(dm_users),
+			"is_direct_message": 1,
+		}
+	)
+	channel.flags.is_created_by_bot = True
+	channel.insert(ignore_permissions=True)
+
 
 def _normalize(s: str) -> str:
 	return (s or "").strip()
@@ -410,6 +462,7 @@ def send_raven_message(campaign, query, parameters, template, attachments=None, 
 				continue
 
 			try:
+				_ensure_dm_channel(bot, user_id)
 				bot.send_direct_message(user_id=user_id, **common_kwargs)
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), f"Raven DM send failed for: {user_id}")
