@@ -124,6 +124,8 @@ class SMSCampaign(Document):
 				"sms_campaign.sms_campaign.queue.send_sms_queued",
 				queue="default",
 				timeout=4000,
+				# the worker must see what this save wrote, such as who took the call
+				enqueue_after_commit=True,
 				query=query,
 				parameters=parameters,
 				template=self.message
@@ -255,8 +257,8 @@ def send_triggered_on_update_sms(doc, method=None):
 
 			fieldtype = doc.meta.get_field(campaign.value_changed).fieldtype
 			if cast(fieldtype, doc.get(campaign.value_changed)) == cast(fieldtype, field_value_before_save):
-				# value not changed
-				return
+				# value not changed; the next campaign may watch another field
+				continue
 			if doc.get(campaign.value_changed) == campaign.new_value or not campaign.new_value or campaign.new_value == "":
 				campaign.send_triggered_sms(doc.name)
 
@@ -338,6 +340,7 @@ def send_whatsapp_message(campaign, parameters, reference_doctype=None, referenc
 			message=f"Campaign {campaign.name} has no approved WhatsApp template, so nothing was sent.")
 		return
 	blocked = [frappe.get_attr(fn) for fn in frappe.get_hooks("whatsapp_recipient_blocked")]
+	has_header_file = frappe.db.get_value("WhatsApp Templates", template, "header_type") in ("DOCUMENT", "IMAGE")
 	blanks = len(set(re.findall(r"\{\{\s*(\d+)\s*\}\}", frappe.db.get_value("WhatsApp Templates", template, "template") or "")))
 	lines = (campaign.message or "").rstrip("\n").split("\n") if (campaign.message or "").strip() else []
 	if len(lines) != blanks:
@@ -355,7 +358,7 @@ def send_whatsapp_message(campaign, parameters, reference_doctype=None, referenc
 		row = frappe._dict({k: ("" if v is None else v) for k, v in row.items()})
 		values = [html.unescape(frappe.render_template(line, get_context(row)).strip()) or "-" for line in lines]
 		try:
-			frappe.get_doc({
+			message = frappe.get_doc({
 				"doctype": "WhatsApp Message",
 				"type": "Outgoing",
 				"to": phone,
@@ -364,7 +367,11 @@ def send_whatsapp_message(campaign, parameters, reference_doctype=None, referenc
 				"reference_doctype": reference_doctype,
 				"reference_name": reference_name,
 				"body_param": json.dumps({str(i + 1): v for i, v in enumerate(values)}),
-			}).insert(ignore_permissions=True)
+				# the query's attach column fills a document or image header
+				"attach": (row.get("attach") or None) if has_header_file else None,
+			})
+			message.flags.attach_name = row.get("attach_name") or None
+			message.insert(ignore_permissions=True)
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), f"WhatsApp campaign {campaign.name} failed for {phone}")
 	frappe.db.commit()
