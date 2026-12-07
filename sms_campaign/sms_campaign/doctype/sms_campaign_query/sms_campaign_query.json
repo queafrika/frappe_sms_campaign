@@ -93,10 +93,10 @@
   },
   {
    "default": "0",
-   "description": "For joint buyers and groups: each signatory gets the SMS on their own number, and emails go to the main recipient with the other signatories in CC.",
+   "description": "Each signatory, and each contact set to get the client's updates, gets the SMS on their own number; emails go to the main recipient with the others in CC.",
    "fieldname": "send_to_all_signatories",
    "fieldtype": "Check",
-   "label": "Send to all signatories"
+   "label": "Send to all signatories and update contacts"
   },
   {
    "depends_on": "eval:doc.send_to_all_signatories",
@@ -110,7 +110,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-15 13:07:21.929938",
+ "modified": "2026-12-07 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Sms Campaign",
  "name": "SMS Campaign Query",

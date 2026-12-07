@@ -29,6 +29,7 @@ def client_contacts(customer):
         select c.mobile_no, c.phone, c.email_id,
                {pick('is_signatory', 0)} as is_signatory,
                {pick('send_sms', 1)} as send_sms, {pick('send_email', 1)} as send_email,
+               {pick('gets_updates', 0)} as gets_updates,
                ifnull(c.unsubscribed, 0) as unsubscribed
         from `tabContact` c
         join `tabDynamic Link` dl on dl.parent = c.name and dl.parenttype = 'Contact'
@@ -37,8 +38,9 @@ def client_contacts(customer):
 
 
 def signatories(customer):
-    """A joint or group client's signatory contacts who haven't unsubscribed."""
-    signers = [c for c in client_contacts(customer) if c.is_signatory or not frappe.db.has_column("Contact", "is_signatory")]
+    """A client's signatories and contacts set to get its updates, who haven't unsubscribed."""
+    signers = [c for c in client_contacts(customer)
+        if c.is_signatory or c.gets_updates or not frappe.db.has_column("Contact", "is_signatory")]
     return [c for c in signers if not c.unsubscribed]
 
 
